@@ -1,0 +1,584 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>Ninja Village: Shadow Defense</title>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  body {
+    background: #111;
+    display: flex; flex-direction: column;
+    align-items: center; justify-content: center;
+    height: 100vh; overflow: hidden;
+    font-family: 'Courier New', monospace;
+  }
+  #ui {
+    position: absolute; top: 16px; left: 50%; transform: translateX(-50%);
+    display: flex; gap: 20px; align-items: center;
+    background: rgba(0,0,0,0.7); border: 1px solid #555;
+    padding: 8px 24px; border-radius: 4px; z-index: 10;
+    color: #fff; font-size: 13px; letter-spacing: 2px; text-transform: uppercase;
+  }
+  #hearts { display: flex; gap: 6px; }
+  .heart { font-size: 18px; }
+  canvas { display: block; cursor: crosshair; }
+  #overlay {
+    position: absolute; inset: 0; display: flex; flex-direction: column;
+    align-items: center; justify-content: center;
+    background: rgba(0,0,0,0.85); z-index: 20; color: #fff; text-align: center;
+  }
+  #overlay h1 {
+    font-size: 44px; letter-spacing: 6px; color: #f0c040;
+    text-shadow: 0 0 40px #f0c04099; margin-bottom: 8px;
+  }
+  #overlay p { color: #aaa; font-size: 13px; letter-spacing: 2px; margin-bottom: 5px; }
+  #overlay .hint { color: #555; font-size: 11px; margin-top: 18px; line-height: 2; }
+  #overlay button {
+    margin-top: 28px; padding: 13px 44px; background: #f0c040; color: #111;
+    border: none; font-family: 'Courier New', monospace; font-size: 14px;
+    letter-spacing: 3px; text-transform: uppercase; font-weight: bold;
+    cursor: pointer; transition: all 0.2s;
+  }
+  #overlay button:hover { background: #fff; }
+  #wave-banner {
+    position: absolute; top: 68px; left: 50%; transform: translateX(-50%);
+    color: #f0c040; font-size: 20px; letter-spacing: 5px; pointer-events: none;
+    z-index: 10; opacity: 0; transition: opacity 0.5s;
+    text-shadow: 0 0 24px #f0c040;
+  }
+</style>
+</head>
+<body>
+<div id="ui">
+  <div id="hearts"></div>
+  <span style="color:#aaa">SCORE</span>
+  <span id="score" style="color:#f0c040;font-weight:bold">0</span>
+  <span style="color:#aaa">WAVE</span>
+  <span id="wave-display" style="color:#f0c040;font-weight:bold">1</span>
+</div>
+<div id="wave-banner">WAVE 1</div>
+<canvas id="c"></canvas>
+<div id="overlay">
+  <h1>SHADOW DEFENSE</h1>
+  <p style="color:#f0c040;margin-bottom:16px;font-size:15px;letter-spacing:4px">NINJA VILLAGE</p>
+  <p>WASD — Move &nbsp;|&nbsp; MOUSE CLICK — Throw Shuriken</p>
+  <div class="hint">
+    Hit monsters from BEHIND to kill them<br>
+    Their front is armored — shurikens clang off<br>
+    Dodge orange fireballs — you have 3 hearts<br>
+    Watch the glowing eye — it shows which way they face
+  </div>
+  <button id="start-btn">BEGIN</button>
+</div>
+<script>
+const canvas = document.getElementById('c');
+const ctx = canvas.getContext('2d');
+const overlay = document.getElementById('overlay');
+const waveBanner = document.getElementById('wave-banner');
+const waveDisplay = document.getElementById('wave-display');
+const scoreEl = document.getElementById('score');
+
+let W, H, CX, CY;
+function resize() {
+  W = canvas.width = window.innerWidth;
+  H = canvas.height = window.innerHeight;
+  CX = W/2; CY = H/2;
+}
+resize();
+window.addEventListener('resize', resize);
+
+let state = 'menu', score = 0, wave = 1, hearts = 3, maxHearts = 3;
+let waveTimer = 0, waveShowing = false, lastTime = 0;
+
+const keys = {};
+window.addEventListener('keydown', e => { keys[e.key.toLowerCase()] = true; });
+window.addEventListener('keyup', e => { keys[e.key.toLowerCase()] = false; });
+
+let mouse = {x:0,y:0};
+canvas.addEventListener('mousemove', e => {
+  const r = canvas.getBoundingClientRect();
+  mouse.x = e.clientX - r.left; mouse.y = e.clientY - r.top;
+});
+canvas.addEventListener('click', () => { if (state==='playing') throwShuriken(); });
+
+const ninja = {
+  x:0, y:0, r:16, speed:185, angle:0,
+  throwCooldown:0, throwCooldownMax:0.32,
+  hitFlash:0, invincible:0, walkCycle:0, moving:false
+};
+
+let shurikens=[], fireballs=[], particles=[], monsters=[];
+let monsterSpawnTimer=0, monsterSpawnInterval=2.2, monsterMaxCount=6;
+
+function throwShuriken() {
+  if (ninja.throwCooldown>0) return;
+  const dx=mouse.x-ninja.x, dy=mouse.y-ninja.y, len=Math.hypot(dx,dy)||1;
+  shurikens.push({x:ninja.x, y:ninja.y, vx:dx/len*530, vy:dy/len*530, spin:0, r:8});
+  ninja.throwCooldown = ninja.throwCooldownMax;
+  spawnParticles(ninja.x, ninja.y, '#ccddff', 4, 50);
+}
+
+function spawnMonster() {
+  const angle = Math.random()*Math.PI*2;
+  const dist = Math.max(W,H)*0.74;
+  monsters.push({
+    x: CX+Math.cos(angle)*dist, y: CY+Math.sin(angle)*dist,
+    r:18, speed: 65+wave*9+Math.random()*18, angle:0,
+    shootTimer: 1.5+Math.random()*2, shootCooldown: 1.8+Math.random()*1.4,
+    stopped:false, hitFlash:0, armorFlash:0, walkCycle:Math.random()*6.28,
+    type: Math.random()<0.25 ? 'big' : 'normal'
+  });
+}
+
+function spawnParticles(x, y, color, n, spd) {
+  for (let i=0;i<n;i++) {
+    const a=Math.random()*Math.PI*2, s=(0.4+Math.random()*0.6)*spd;
+    particles.push({x,y, vx:Math.cos(a)*s, vy:Math.sin(a)*s,
+      life:1, decay:0.55+Math.random()*0.9, r:2+Math.random()*3.5, color});
+  }
+}
+
+function updateHeartsUI() {
+  const el = document.getElementById('hearts'); el.innerHTML='';
+  for (let i=0;i<maxHearts;i++) {
+    const s=document.createElement('span'); s.className='heart';
+    s.textContent = i<hearts ? '❤️' : '🖤'; el.appendChild(s);
+  }
+}
+
+function showWaveBanner(n) {
+  waveBanner.textContent=`— WAVE ${n} —`; waveBanner.style.opacity='1';
+  waveDisplay.textContent=n; waveShowing=true; waveTimer=2.5;
+}
+function startWave(n) {
+  wave=n; monsterSpawnInterval=Math.max(0.65,2.2-n*0.14);
+  monsterMaxCount=4+n*2; showWaveBanner(n);
+}
+
+function initGame() {
+  ninja.x=CX; ninja.y=CY; ninja.throwCooldown=ninja.hitFlash=ninja.invincible=ninja.walkCycle=0;
+  hearts=maxHearts; score=0; wave=1;
+  shurikens=[]; monsters=[]; fireballs=[]; particles=[];
+  monsterSpawnTimer=0; monsterSpawnInterval=2.2; monsterMaxCount=6;
+  updateHeartsUI(); scoreEl.textContent='0'; startWave(1);
+}
+
+document.getElementById('start-btn').addEventListener('click', () => {
+  overlay.style.display='none'; state='playing'; initGame(); requestAnimationFrame(loop);
+});
+
+function isBackstab(monster, shuriken) {
+  const sAngle = Math.atan2(shuriken.vy, shuriken.vx);
+  let diff = sAngle - monster.angle;
+  while (diff>Math.PI) diff-=Math.PI*2;
+  while (diff<-Math.PI) diff+=Math.PI*2;
+  return Math.abs(diff)>Math.PI*0.52;
+}
+
+// ============ DRAW GRASS ============
+function drawGrass() {
+  ctx.fillStyle='#2d6a35'; ctx.fillRect(0,0,W,H);
+  ctx.fillStyle='rgba(0,0,0,0.09)';
+  for (let gx=0;gx<W;gx+=48)
+    for (let gy=0;gy<H;gy+=48)
+      if (((gx/48|0)+(gy/48|0))%2===0) ctx.fillRect(gx,gy,48,48);
+  ctx.fillStyle='rgba(60,140,50,0.2)';
+  for (let i=0;i<220;i++) {
+    const gx=(i*137.5)%W, gy=(i*97.3)%H;
+    ctx.fillRect(gx,gy,2,7); ctx.fillRect(gx+5,gy+2,2,5);
+  }
+}
+
+// ============ DRAW VILLAGE ============
+function drawVillage() {
+  const s=100;
+  ctx.fillStyle='rgba(0,0,0,0.3)'; ctx.fillRect(CX-s/2+8,CY-s/2+10,s,s);
+  ctx.fillStyle='#8B5E3C'; ctx.fillRect(CX-s/2,CY-s/2,s,s);
+  ctx.strokeStyle='#6b4020'; ctx.lineWidth=2;
+  for (let py=CY-s/2+14;py<CY+s/2;py+=16) {
+    ctx.beginPath(); ctx.moveTo(CX-s/2,py); ctx.lineTo(CX+s/2,py); ctx.stroke();
+  }
+  // Roof
+  ctx.fillStyle='#4a2c10';
+  ctx.beginPath(); ctx.moveTo(CX-s/2-10,CY-s/2+2); ctx.lineTo(CX,CY-s/2-32); ctx.lineTo(CX+s/2+10,CY-s/2+2); ctx.closePath(); ctx.fill();
+  ctx.strokeStyle='#2a1000'; ctx.lineWidth=3;
+  ctx.beginPath(); ctx.moveTo(CX-s/2-10,CY-s/2+2); ctx.lineTo(CX+s/2+10,CY-s/2+2); ctx.stroke();
+  ctx.strokeStyle='#3a1c08'; ctx.lineWidth=1.5;
+  for (let tx=0;tx<8;tx++) { const rx=CX-s/2-10+tx*16; ctx.beginPath(); ctx.moveTo(rx,CY-s/2+2); ctx.lineTo(CX,CY-s/2-32); ctx.stroke(); }
+  // Door
+  ctx.fillStyle='#3a1c08';
+  ctx.beginPath(); ctx.roundRect(CX-13,CY+8,26,38,[4,4,0,0]); ctx.fill();
+  ctx.fillStyle='#f0c040'; ctx.beginPath(); ctx.arc(CX+7,CY+27,2.5,0,Math.PI*2); ctx.fill();
+  // Windows
+  [CX-30,CX+30].forEach(wx => {
+    ctx.fillStyle='#f0e060cc'; ctx.fillRect(wx-10,CY-14,20,18);
+    ctx.strokeStyle='#4a2c10'; ctx.lineWidth=1.5; ctx.strokeRect(wx-10,CY-14,20,18);
+    ctx.strokeStyle='#4a2c10'; ctx.lineWidth=1;
+    ctx.beginPath(); ctx.moveTo(wx,CY-14); ctx.lineTo(wx,CY+4); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(wx-10,CY-5); ctx.lineTo(wx+10,CY-5); ctx.stroke();
+    ctx.fillStyle='rgba(255,240,80,0.1)'; ctx.beginPath(); ctx.arc(wx,CY-5,18,0,Math.PI*2); ctx.fill();
+  });
+  ctx.fillStyle='rgba(255,255,255,0.45)'; ctx.font='bold 10px Courier New'; ctx.textAlign='center';
+  ctx.fillText('VILLAGE', CX, CY-s/2-40);
+}
+
+// ============ DRAW NINJA ============
+function drawNinja() {
+  const {x,y,angle,hitFlash,invincible,walkCycle,moving} = ninja;
+  if (invincible>0 && Math.floor(invincible*10)%2===0) return;
+  ctx.save(); ctx.translate(x,y);
+  // shadow
+  ctx.fillStyle='rgba(0,0,0,0.35)';
+  ctx.beginPath(); ctx.ellipse(3,18,13,5,0,0,Math.PI*2); ctx.fill();
+  ctx.rotate(angle-Math.PI/2);
+  const fl = hitFlash>0;
+  const bob = moving ? Math.sin(walkCycle*8)*2 : 0;
+  const legSwing = moving ? Math.sin(walkCycle*8)*0.38 : 0;
+  const armSwing = moving ? Math.sin(walkCycle*8+Math.PI)*0.3 : 0;
+
+  // LEGS
+  [[-5,legSwing],[5,-legSwing]].forEach(([lx,rot]) => {
+    ctx.save(); ctx.translate(lx,14+bob); ctx.rotate(rot);
+    ctx.fillStyle = fl?'#ff6666':'#111122';
+    ctx.fillRect(-4,0,8,13);
+    ctx.fillStyle = fl?'#ff3333':'#1a0a00';
+    ctx.fillRect(-5,12,11,5);
+    ctx.restore();
+  });
+
+  // TORSO
+  ctx.fillStyle = fl?'#ff4444':'#1a1a2e';
+  ctx.beginPath(); ctx.roundRect(-9,-6+bob,18,22,3); ctx.fill();
+  // gi
+  ctx.fillStyle = fl?'#ff7777':'#2a2a50';
+  ctx.beginPath(); ctx.moveTo(0,-6+bob); ctx.lineTo(-9,4+bob); ctx.lineTo(0,2+bob); ctx.lineTo(9,4+bob); ctx.closePath(); ctx.fill();
+  // belt
+  ctx.fillStyle = fl?'#ffaaaa':'#c0392b'; ctx.fillRect(-10,10+bob,20,5);
+  ctx.fillStyle = fl?'#ffcccc':'#e74c3c'; ctx.fillRect(-3,8+bob,6,9);
+
+  // ARMS
+  [[-11,armSwing-0.2],[11,-armSwing+0.2]].forEach(([ax,rot]) => {
+    ctx.save(); ctx.translate(ax,2+bob); ctx.rotate(rot);
+    ctx.fillStyle = fl?'#ff6666':'#1a1a2e'; ctx.fillRect(-4,0,7,13);
+    ctx.fillStyle = fl?'#ffccaa':'#c8a068'; ctx.beginPath(); ctx.arc(0,13,4,0,Math.PI*2); ctx.fill();
+    ctx.restore();
+  });
+
+  // NECK + HEAD
+  ctx.fillStyle = fl?'#ffccaa':'#c8a068'; ctx.fillRect(-4,-12+bob,8,8);
+  ctx.beginPath(); ctx.ellipse(0,-18+bob,10,11,0,0,Math.PI*2); ctx.fill();
+
+  // HOOD / MASK
+  ctx.fillStyle = fl?'#ff4444':'#111122';
+  ctx.beginPath(); ctx.ellipse(0,-24+bob,11,8,0,0,Math.PI*2); ctx.fill();
+  ctx.fillRect(-10,-20+bob,20,10);
+  // headband
+  ctx.fillStyle = fl?'#ff8888':'#c0392b'; ctx.fillRect(-11,-25+bob,22,6);
+  ctx.fillStyle = fl?'#ff6666':'#a93226'; ctx.fillRect(8,-26+bob,6,3);
+
+  // EYES
+  ctx.fillStyle = fl?'#ffffff':'#f0f0f0';
+  ctx.beginPath(); ctx.ellipse(-4,-19+bob,3.5,2,0,0,Math.PI*2); ctx.fill();
+  ctx.beginPath(); ctx.ellipse(4,-19+bob,3.5,2,0,0,Math.PI*2); ctx.fill();
+  ctx.fillStyle='#111';
+  ctx.beginPath(); ctx.ellipse(-4,-19+bob,2,1.5,0,0,Math.PI*2); ctx.fill();
+  ctx.beginPath(); ctx.ellipse(4,-19+bob,2,1.5,0,0,Math.PI*2); ctx.fill();
+
+  // Throw-ready glow
+  if (ninja.throwCooldown<=0) {
+    ctx.strokeStyle='rgba(240,192,64,0.5)'; ctx.lineWidth=1.5;
+    ctx.beginPath(); ctx.arc(0,0,22,0,Math.PI*2); ctx.stroke();
+  }
+  ctx.restore();
+}
+
+// ============ DRAW MONSTER ============
+function drawMonster(m) {
+  ctx.save(); ctx.translate(m.x,m.y);
+  // shadow
+  ctx.fillStyle='rgba(0,0,0,0.3)';
+  ctx.beginPath(); ctx.ellipse(4,22,16,6,0,0,Math.PI*2); ctx.fill();
+  // monster faces its angle toward center
+  ctx.rotate(m.angle+Math.PI/2);
+  const fl = m.hitFlash>0, ar = m.armorFlash>0, big=m.type==='big';
+  const sc=big?1.38:1; ctx.scale(sc,sc);
+  const wk=Math.sin(m.walkCycle*7)*0.3;
+  const bk=m.stopped?0:Math.sin(m.walkCycle*7)*1.5;
+  const bodyC  = ar?'#7799ee':(fl?'#ffffff':'#991111');
+  const skinC  = ar?'#aabbff':(fl?'#ffeeee':'#3d2b1f');
+  const darkC  = ar?'#5577cc':(fl?'#dddddd':'#660000');
+  const armorC = ar?'#eeeeff':(fl?'#dddddd':'#556677');
+
+  // LEGS
+  [[-6,wk],[6,-wk]].forEach(([lx,rot]) => {
+    ctx.save(); ctx.translate(lx,14+bk); ctx.rotate(rot);
+    ctx.fillStyle=bodyC; ctx.fillRect(-5,0,9,13);
+    ctx.fillStyle=darkC; ctx.fillRect(-6,11,12,5);
+    ctx.restore();
+  });
+
+  // BODY
+  ctx.fillStyle=bodyC; ctx.beginPath(); ctx.roundRect(-13,-8+bk,26,24,4); ctx.fill();
+  // belly
+  ctx.fillStyle=ar?'#99bbff':(fl?'#ffe0e0':'#6b3020');
+  ctx.beginPath(); ctx.ellipse(0,4+bk,9,9,0,0,Math.PI*2); ctx.fill();
+  ctx.strokeStyle=ar?'#7799ee':(fl?'#fff':'#4a1a10'); ctx.lineWidth=1.2;
+  for (let si=-2;si<=2;si++) { ctx.beginPath(); ctx.moveTo(-8,2+si*3+bk); ctx.lineTo(8,2+si*3+bk); ctx.stroke(); }
+
+  // BACK SPINES (these face away from camera = they're on the top in rotated space = back of monster)
+  ctx.fillStyle=armorC;
+  for (let pi=0;pi<4;pi++) {
+    ctx.beginPath();
+    ctx.moveTo(-5+pi*3,-8+bk-pi*2);
+    ctx.lineTo(0,-18+bk-pi*3);
+    ctx.lineTo(4-pi*3,-8+bk-pi*2);
+    ctx.closePath(); ctx.fill();
+  }
+  // Shoulder guards (armored back-side)
+  [-15,15].forEach(sx => {
+    ctx.fillStyle=armorC;
+    ctx.beginPath(); ctx.ellipse(sx,-2+bk,6,8,sx<0?-0.3:0.3,0,Math.PI*2); ctx.fill();
+    ctx.strokeStyle=fl?'#fff':'#334455'; ctx.lineWidth=1; ctx.stroke();
+  });
+
+  // ARMS
+  [[-15,wk*0.5-0.3],[15,-wk*0.5+0.3]].forEach(([ax,rot]) => {
+    ctx.save(); ctx.translate(ax,0+bk); ctx.rotate(rot);
+    ctx.fillStyle=bodyC; ctx.fillRect(-5,-2,9,16);
+    ctx.fillStyle=skinC; ctx.beginPath(); ctx.arc(0,15,5,0,Math.PI*2); ctx.fill();
+    ctx.strokeStyle=fl?'#fff':'#440000'; ctx.lineWidth=1.5;
+    for (let c=-1;c<=1;c++) { ctx.beginPath(); ctx.moveTo(c*3,18); ctx.lineTo(c*4,25); ctx.stroke(); }
+    ctx.restore();
+  });
+
+  // HEAD
+  ctx.fillStyle=skinC;
+  ctx.beginPath(); ctx.ellipse(0,-18+bk,13,13,0,0,Math.PI*2); ctx.fill();
+  // snout
+  ctx.fillStyle=ar?'#aabbff':(fl?'#ffeeee':'#5a3020');
+  ctx.beginPath(); ctx.ellipse(0,-11+bk,8,6,0,0,Math.PI*2); ctx.fill();
+  // nostrils
+  ctx.fillStyle='#2a1a0a';
+  ctx.beginPath(); ctx.arc(-3,-10+bk,2,0,Math.PI*2); ctx.fill();
+  ctx.beginPath(); ctx.arc(3,-10+bk,2,0,Math.PI*2); ctx.fill();
+
+  // HORNS
+  ctx.fillStyle=ar?'#88aadd':(fl?'#fff':'#2a1a0a');
+  [[-8,-10],[8,-10]].forEach(([hx,hy]) => {
+    ctx.beginPath();
+    ctx.moveTo(hx,-26+bk); ctx.lineTo(hx<0?hx-7:hx+7,-39+bk); ctx.lineTo(hx<0?hx+4:hx-4,-26+bk);
+    ctx.closePath(); ctx.fill();
+  });
+
+  // THE EYE (big, glowing, clearly on the front face)
+  const eyeY=-21+bk;
+  // sclera
+  ctx.fillStyle=ar?'#8899ff':'#ffee00';
+  ctx.beginPath(); ctx.ellipse(0,eyeY,9,7,0,0,Math.PI*2); ctx.fill();
+  // iris
+  ctx.fillStyle=ar?'#3355bb':'#bb1100';
+  ctx.beginPath(); ctx.ellipse(0,eyeY,6,5,0,0,Math.PI*2); ctx.fill();
+  // pupil slit
+  ctx.fillStyle='#000';
+  ctx.beginPath(); ctx.ellipse(0,eyeY,1.8,5,0,0,Math.PI*2); ctx.fill();
+  // shine
+  ctx.fillStyle='rgba(255,255,255,0.75)';
+  ctx.beginPath(); ctx.arc(3,-23+bk,2.2,0,Math.PI*2); ctx.fill();
+  // eye glow
+  ctx.save(); ctx.globalAlpha=0.28;
+  const eg=ctx.createRadialGradient(0,eyeY,0,0,eyeY,18);
+  eg.addColorStop(0,ar?'#4466ff':'#ffcc00'); eg.addColorStop(1,'transparent');
+  ctx.fillStyle=eg; ctx.beginPath(); ctx.arc(0,eyeY,18,0,Math.PI*2); ctx.fill();
+  ctx.restore();
+
+  // TEETH
+  ctx.fillStyle='#fffde0';
+  for (let t=-2;t<=2;t++) {
+    ctx.beginPath(); ctx.moveTo(t*3-1,-7+bk); ctx.lineTo(t*3,-2+bk); ctx.lineTo(t*3+1,-7+bk); ctx.closePath(); ctx.fill();
+  }
+
+  ctx.restore(); // scale
+
+  // Shoot charge arc
+  if (m.stopped) {
+    const t=1-(m.shootTimer/m.shootCooldown);
+    ctx.beginPath();
+    ctx.arc(m.x,m.y,m.r*sc+7,-Math.PI/2,-Math.PI/2+Math.PI*2*t);
+    ctx.strokeStyle=`rgba(255,120,0,${0.3+t*0.7})`; ctx.lineWidth=3; ctx.stroke();
+  }
+  ctx.restore();
+}
+
+// ============ DRAW SHURIKEN ============
+function drawShuriken(s) {
+  ctx.save(); ctx.translate(s.x,s.y); ctx.rotate(s.spin);
+  // glow
+  ctx.save(); ctx.globalAlpha=0.18; ctx.fillStyle='#ccddff';
+  ctx.beginPath(); ctx.arc(0,0,s.r*2,0,Math.PI*2); ctx.fill(); ctx.restore();
+  // 4 blades
+  for (let i=0;i<4;i++) {
+    ctx.save(); ctx.rotate(i*Math.PI/2);
+    ctx.fillStyle='#c8d8e8';
+    ctx.beginPath();
+    ctx.moveTo(0,-s.r);
+    ctx.quadraticCurveTo(s.r*0.7,-s.r*0.3,s.r*0.45,0);
+    ctx.quadraticCurveTo(s.r*0.7,s.r*0.3,0,s.r);
+    ctx.quadraticCurveTo(-s.r*0.3,s.r*0.3,0,0);
+    ctx.quadraticCurveTo(-s.r*0.3,-s.r*0.3,0,-s.r);
+    ctx.fill();
+    ctx.strokeStyle='rgba(255,255,255,0.5)'; ctx.lineWidth=0.8;
+    ctx.beginPath(); ctx.moveTo(0,-s.r); ctx.quadraticCurveTo(s.r*0.7,-s.r*0.3,s.r*0.45,0); ctx.stroke();
+    ctx.restore();
+  }
+  ctx.fillStyle='#8899bb'; ctx.beginPath(); ctx.arc(0,0,s.r*0.4,0,Math.PI*2); ctx.fill();
+  ctx.fillStyle='rgba(255,255,255,0.8)'; ctx.beginPath(); ctx.arc(-1,-1,s.r*0.13,0,Math.PI*2); ctx.fill();
+  ctx.restore();
+}
+
+// ============ DRAW FIREBALL ============
+function drawFireball(f) {
+  ctx.save(); ctx.translate(f.x,f.y);
+  const ang=Math.atan2(f.vy,f.vx); ctx.rotate(ang);
+  const tg=ctx.createLinearGradient(-30,0,0,0);
+  tg.addColorStop(0,'transparent'); tg.addColorStop(1,'rgba(255,100,0,0.55)');
+  ctx.fillStyle=tg;
+  ctx.beginPath(); ctx.moveTo(-28,-f.r*0.4); ctx.lineTo(0,0); ctx.lineTo(-28,f.r*0.4); ctx.closePath(); ctx.fill();
+  const gr=ctx.createRadialGradient(0,0,0,0,0,f.r*2.8);
+  gr.addColorStop(0,'rgba(255,220,50,0.9)'); gr.addColorStop(0.4,'rgba(255,80,0,0.55)'); gr.addColorStop(1,'transparent');
+  ctx.fillStyle=gr; ctx.beginPath(); ctx.arc(0,0,f.r*2.8,0,Math.PI*2); ctx.fill();
+  ctx.fillStyle='#fff8c0'; ctx.beginPath(); ctx.arc(0,0,f.r*0.65,0,Math.PI*2); ctx.fill();
+  ctx.fillStyle='rgba(255,150,0,0.75)';
+  for (let i=0;i<5;i++) {
+    const wa=(i/5)*Math.PI*2+f.x*0.05;
+    ctx.beginPath(); ctx.arc(Math.cos(wa)*f.r*0.5,Math.sin(wa)*f.r*0.5,f.r*0.45,0,Math.PI*2); ctx.fill();
+  }
+  ctx.restore();
+}
+
+// ============ DRAW PARTICLES ============
+function drawParticles() {
+  for (const p of particles) {
+    ctx.save(); ctx.globalAlpha=p.life*0.9; ctx.fillStyle=p.color;
+    ctx.beginPath(); ctx.arc(p.x,p.y,p.r*p.life,0,Math.PI*2); ctx.fill(); ctx.restore();
+  }
+}
+
+// ============ UPDATE ============
+function update(dt) {
+  let dx=0, dy=0;
+  if (keys['w']||keys['arrowup'])    dy-=1;
+  if (keys['s']||keys['arrowdown'])  dy+=1;
+  if (keys['a']||keys['arrowleft'])  dx-=1;
+  if (keys['d']||keys['arrowright']) dx+=1;
+  ninja.moving=dx!==0||dy!==0;
+  const ml=Math.hypot(dx,dy)||1;
+  ninja.x=Math.max(ninja.r,Math.min(W-ninja.r,ninja.x+dx/ml*ninja.speed*dt));
+  ninja.y=Math.max(ninja.r,Math.min(H-ninja.r,ninja.y+dy/ml*ninja.speed*dt));
+  ninja.angle=Math.atan2(mouse.y-ninja.y,mouse.x-ninja.x);
+  if (ninja.moving) ninja.walkCycle+=dt;
+  if (ninja.throwCooldown>0) ninja.throwCooldown-=dt;
+  if (ninja.hitFlash>0) ninja.hitFlash-=dt;
+  if (ninja.invincible>0) ninja.invincible-=dt;
+
+  if (waveShowing) { waveTimer-=dt; if (waveTimer<=0) { waveBanner.style.opacity='0'; waveShowing=false; } }
+
+  monsterSpawnTimer-=dt;
+  if (monsterSpawnTimer<=0&&monsters.length<monsterMaxCount) {
+    spawnMonster(); monsterSpawnTimer=monsterSpawnInterval*(0.6+Math.random()*0.8);
+  }
+  const nw=Math.floor(score/8)+1; if (nw>wave) startWave(nw);
+
+  for (let i=monsters.length-1;i>=0;i--) {
+    const m=monsters[i];
+    const tdx=CX-m.x, tdy=CY-m.y, dist=Math.hypot(tdx,tdy);
+    m.angle=Math.atan2(tdy,tdx);
+    if (dist>150) { m.x+=Math.cos(m.angle)*m.speed*dt; m.y+=Math.sin(m.angle)*m.speed*dt; m.stopped=false; m.walkCycle+=dt; }
+    else m.stopped=true;
+    if (m.stopped) {
+      m.shootTimer-=dt;
+      if (m.shootTimer<=0) {
+        m.shootTimer=m.shootCooldown;
+        const adx=ninja.x-m.x, ady=ninja.y-m.y, al=Math.hypot(adx,ady);
+        fireballs.push({x:m.x,y:m.y,vx:adx/al*255,vy:ady/al*255,r:8});
+        spawnParticles(m.x,m.y,'#ff6600',6,70);
+      }
+    }
+    if (m.hitFlash>0) m.hitFlash-=dt;
+    if (m.armorFlash>0) m.armorFlash-=dt;
+  }
+
+  for (let i=fireballs.length-1;i>=0;i--) {
+    const f=fireballs[i]; f.x+=f.vx*dt; f.y+=f.vy*dt;
+    if (f.x<-30||f.x>W+30||f.y<-30||f.y>H+30) { fireballs.splice(i,1); continue; }
+    if (ninja.invincible<=0&&Math.hypot(f.x-ninja.x,f.y-ninja.y)<ninja.r+f.r) {
+      fireballs.splice(i,1); hearts--; ninja.hitFlash=0.4; ninja.invincible=1.8;
+      spawnParticles(ninja.x,ninja.y,'#ff4444',14,110);
+      spawnParticles(ninja.x,ninja.y,'#ff8800',8,70);
+      updateHeartsUI();
+      if (hearts<=0) { state='dead'; showGameOver(); }
+    }
+  }
+
+  for (let i=shurikens.length-1;i>=0;i--) {
+    const s=shurikens[i]; s.x+=s.vx*dt; s.y+=s.vy*dt; s.spin+=14*dt;
+    if (s.x<-30||s.x>W+30||s.y<-30||s.y>H+30) { shurikens.splice(i,1); continue; }
+    let hit=false;
+    for (let j=monsters.length-1;j>=0;j--) {
+      const m=monsters[j], msc=m.type==='big'?1.38:1;
+      if (Math.hypot(s.x-m.x,s.y-m.y)<m.r*msc+s.r) {
+        if (isBackstab(m,s)) {
+          spawnParticles(m.x,m.y,'#c0392b',20,150);
+          spawnParticles(m.x,m.y,'#f39c12',10,90);
+          spawnParticles(m.x,m.y,'#880000',8,60);
+          monsters.splice(j,1); score++; scoreEl.textContent=score;
+        } else {
+          m.armorFlash=0.35;
+          spawnParticles(s.x,s.y,'#aaaaff',8,70);
+          spawnParticles(s.x,s.y,'#ffffff',4,40);
+        }
+        hit=true; break;
+      }
+    }
+    if (hit) shurikens.splice(i,1);
+  }
+
+  for (let i=particles.length-1;i>=0;i--) {
+    const p=particles[i]; p.x+=p.vx*dt; p.y+=p.vy*dt; p.vx*=0.93; p.vy*=0.93;
+    p.life-=p.decay*dt; if (p.life<=0) particles.splice(i,1);
+  }
+}
+
+// ============ RENDER ============
+function render() {
+  drawGrass(); drawVillage();
+  ctx.strokeStyle='rgba(255,255,255,0.035)'; ctx.lineWidth=1;
+  for (let r=200;r<=600;r+=100) { ctx.beginPath(); ctx.arc(CX,CY,r,0,Math.PI*2); ctx.stroke(); }
+  ctx.strokeStyle='rgba(255,80,0,0.1)'; ctx.setLineDash([5,5]);
+  ctx.beginPath(); ctx.arc(CX,CY,150,0,Math.PI*2); ctx.stroke(); ctx.setLineDash([]);
+  drawParticles();
+  for (const m of monsters) drawMonster(m);
+  for (const f of fireballs) drawFireball(f);
+  for (const s of shurikens) drawShuriken(s);
+  drawNinja();
+  ctx.save(); ctx.globalAlpha=0.22; ctx.strokeStyle='#f0c040'; ctx.lineWidth=1;
+  ctx.setLineDash([4,6]); ctx.beginPath(); ctx.moveTo(ninja.x,ninja.y); ctx.lineTo(mouse.x,mouse.y); ctx.stroke();
+  ctx.setLineDash([]); ctx.restore();
+}
+
+function showGameOver() {
+  overlay.style.display='flex';
+  overlay.innerHTML=`<h1>DEFEATED</h1><p style="color:#888;margin-bottom:10px">The village has fallen</p>
+    <p style="color:#f0c040;font-size:22px;letter-spacing:4px">SCORE: ${score}</p>
+    <p style="color:#666;font-size:13px;margin-top:6px">WAVE ${wave}</p>
+    <button onclick="restartGame()">PLAY AGAIN</button>`;
+}
+window.restartGame=function(){overlay.style.display='none';state='playing';initGame();};
+
+function loop(ts) {
+  const dt=Math.min((ts-lastTime)/1000,0.05); lastTime=ts;
+  if (state==='playing') { update(dt); render(); }
+  if (state!=='dead') requestAnimationFrame(loop);
+}
+</script>
+</body>
+</html>
